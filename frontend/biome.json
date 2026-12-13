@@ -1,13 +1,12 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.2.6/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
     "useIgnoreFile": true
   },
   "files": {
-    "ignoreUnknown": false,
-    "includes": ["src/**/*", "!**/*.test.*"]
+    "includes": ["src/**/*", "vite.config.ts"]
   },
   "formatter": {
     "enabled": true,
@@ -17,10 +16,7 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "recommended": true,
-      "suspicious": {
-        "noUnknownAtRules": "off"
-      }
+      "preset": "recommended"
     }
   },
   "javascript": {
@@ -29,13 +25,8 @@
     }
   },
   "css": {
-    "linter": {
-      "enabled": true
-    }
-  },
-  "json": {
-    "formatter": {
-      "enabled": true
+    "parser": {
+      "tailwindDirectives": true
     }
   }
 }
