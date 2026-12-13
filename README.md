@@ -1,3 +1,52 @@
 # HomeSer
 
-Unified monorepo for the HomeSer platform (`backend/` + `frontend/`).
+Unified monorepo for the **HomeSer** household services marketplace (`backend/` + `frontend/`).
+
+## Architecture
+
+- **`backend/`**: Django 6.1 + Django REST Framework 3.18 + SimpleJWT + `drf-spectacular` (OpenAPI 3) + PostgreSQL 17 + Redis 7 (`uv`-managed).
+- **`frontend/`**: React 19 + TypeScript (strict) + Vite 8 + Tailwind CSS v4 + React Router + Redux Toolkit / RTK Query + React Hook Form + Zod v4 + Biome v2 + Vitest (`bun`-managed).
+- **Local Infrastructure (`docker-compose.yml`)**: PostgreSQL 17 (`db`), Redis 7 (`redis`), Mailpit (`mailpit` SMTP + Web UI), live-reloading Django (`backend`), and Vite dev server (`frontend`) proxying `/api` and `/media`.
+
+## Quick Start (Docker)
+
+```bash
+cp .env.example .env
+make up        # Build and start db, redis, mailpit, backend, frontend
+make seed      # Seed demo accounts, categories, services, sample order & reviews
+```
+
+Services:
+- Frontend: http://localhost:3000
+- Backend API: http://localhost:8000/api/
+- Swagger UI: http://localhost:8000/api/schema/swagger-ui/
+- Health Check: http://localhost:8000/health/
+- Mailpit Inbox (password resets & order emails): http://localhost:8025
+
+### Demo Credentials (`make seed`)
+- **Admin:** `admin@example.com` / `AdminPass123!`
+- **Service Provider:** `rahman@example.com` / `Rahman123!`
+- **Customer:** `aktera@example.com` / `Aktera123!`
+
+## Common Commands
+
+```bash
+make test          # Run backend pytest & frontend Vitest suites inside Docker
+make lint          # Run Ruff, Biome, and TypeScript checks
+make schema        # Validate OpenAPI schema (0 warnings / 0 errors)
+make build         # Verify production Vite bundle & Django system checks
+make reset         # Wipe volumes, rebuild, migrate, and re-seed demo data
+make down          # Stop containers
+```
+
+## Git Subtree Workflow (Syncing Original Repos)
+
+`backend/` and `frontend/` were imported with full commit history (`git subtree add` without `--squash`). Keep backend-only code inside `backend/` and frontend-only code inside `frontend/`.
+
+Push updates back to the original standalone repositories:
+
+```bash
+make push-backend    # git subtree push --prefix=backend backend-origin main
+make push-frontend   # git subtree push --prefix=frontend frontend-origin main
+make push-subtrees   # Push both
+```
