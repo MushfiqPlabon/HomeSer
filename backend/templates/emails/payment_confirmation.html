@@ -7,7 +7,7 @@
 
 <h3>Payment Details</h3>
 <ul>
-    <li><strong>Order ID:</strong> {{ order.id }}</li>
+    <li><strong>Order ID:</strong> {{ order.order_id }}</li>
     <li><strong>Payment Date:</strong> {{ order.updated_at|date:"F d, Y" }}</li>
     <li><strong>Amount Paid:</strong> BDT {{ order.total }}</li>
     <li><strong>Payment Status:</strong> {{ order.get_payment_status_display }}</li>
@@ -16,7 +16,7 @@
 <h3>Order Summary</h3>
 <ul>
 {% for item in order.items.all %}
-    <li>{{ item.service.name }} - Quantity: {{ item.quantity }} - BDT {{ item.price }}</li>
+    <li>{{ item.service.name }} - Quantity: {{ item.quantity }} - BDT {{ item.unit_price }}</li>
 {% endfor %}
 </ul>
 

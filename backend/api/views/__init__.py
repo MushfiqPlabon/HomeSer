@@ -1,8 +1,71 @@
-"""Consolidated views package for the HomeSer backend.
-This package brings together all view functionality in one place for better organization and reuse.
-"""
+from .admin import (
+    AdminAnalyticsView,
+    AdminCategoryViewSet,
+    AdminClearCacheView,
+    AdminOrderViewSet,
+    AdminPaymentViewSet,
+    AdminReviewViewSet,
+    AdminServiceViewSet,
+    AdminSettingsView,
+    AdminUserViewSet,
+    PublicConfigView,
+)
+from .auth import (
+    ChangePasswordView,
+    LoginView,
+    LogoutView,
+    PasswordResetConfirmView,
+    PasswordResetRequestView,
+    PasswordResetValidateView,
+    ProfileView,
+    RegisterView,
+    TokenRefreshView,
+)
+from .cart import CartItemDetailView, CartItemsView, CartView
+from .order import (
+    CheckoutView,
+    OrderViewSet,
+    PaymentCallbackView,
+    PaymentDisputeView,
+    PaymentIPNView,
+    PaymentMockCompleteView,
+)
+from .review import MyReviewsListView, ReviewDetailView, ServiceReviewListCreateView
+from .service import CategoryViewSet, ProviderServiceViewSet, ServiceViewSet
 
-# This module intentionally left almost empty to avoid circular imports during Django app loading
-# All view-related imports should be done within functions or methods to prevent circular import errors
-
-__all__ = []  # Empty export list as main functionality is in submodules
+__all__ = [
+    "AdminAnalyticsView",
+    "AdminCategoryViewSet",
+    "AdminClearCacheView",
+    "AdminOrderViewSet",
+    "AdminPaymentViewSet",
+    "AdminReviewViewSet",
+    "AdminServiceViewSet",
+    "AdminSettingsView",
+    "AdminUserViewSet",
+    "CartItemDetailView",
+    "CartItemsView",
+    "CartView",
+    "CategoryViewSet",
+    "ChangePasswordView",
+    "CheckoutView",
+    "LoginView",
+    "LogoutView",
+    "MyReviewsListView",
+    "OrderViewSet",
+    "PasswordResetConfirmView",
+    "PasswordResetRequestView",
+    "PasswordResetValidateView",
+    "PaymentCallbackView",
+    "PaymentDisputeView",
+    "PaymentIPNView",
+    "PaymentMockCompleteView",
+    "ProfileView",
+    "ProviderServiceViewSet",
+    "PublicConfigView",
+    "RegisterView",
+    "ReviewDetailView",
+    "ServiceReviewListCreateView",
+    "ServiceViewSet",
+    "TokenRefreshView",
+]

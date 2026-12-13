@@ -1,172 +1,132 @@
-from typing import Any
-
-from rest_framework import generics, permissions, status
+from django.db import transaction
+from django.db.models import F
+from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import extend_schema
+from rest_framework import permissions, status
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from ..serializers import (CartAddSerializer, CartRemoveSerializer,
-                           OrderSerializer)
-from ..services.cart_service import CartService
-from ..unified_base_views import UnifiedBaseGenericView
+from orders.models import Order, OrderItem
+from payments.models import SiteSettings
+from services.models import Service
+
+from ..serializers import (
+    CartItemCreateSerializer,
+    CartItemUpdateSerializer,
+    OrderSerializer,
+)
 
 
-class CartView(UnifiedBaseGenericView, generics.RetrieveAPIView):
-    """Get user's cart using smart prefetching and O(1) operations"""
+def _draft_cart_queryset():
+    return Order.objects.select_related("user", "payment").prefetch_related(
+        "items__service__category"
+    )
 
-    serializer_class = OrderSerializer
+
+def _empty_cart_payload(user) -> dict:
+    return {
+        "id": None,
+        "order_id": None,
+        "user_id": user.id,
+        "user_email": user.email,
+        "status": Order.Status.DRAFT,
+        "payment_status": Order.PaymentStatus.UNPAID,
+        "customer_name": "",
+        "customer_address": "",
+        "customer_phone": "",
+        "subtotal": "0.00",
+        "tax": "0.00",
+        "total": "0.00",
+        "total_items": 0,
+        "items": [],
+        "payment": None,
+        "created_at": None,
+        "updated_at": None,
+    }
+
+
+def _serialize_cart(order: Order) -> dict:
+    fresh = _draft_cart_queryset().get(pk=order.pk)
+    return OrderSerializer(fresh).data
+
+
+class CartView(APIView):
     permission_classes = [permissions.IsAuthenticated]
-    service_class = CartService
 
-    def get_object(self) -> Any:
-        """Get cart with optimized database queries"""
-        cart_service = self.get_service()
-        cart = cart_service.get_cart(self.request.user)
+    @extend_schema(responses={200: OrderSerializer})
+    def get(self, request):
+        cart = _draft_cart_queryset().filter(user=request.user, status=Order.Status.DRAFT).first()
+        if not cart:
+            return Response(_empty_cart_payload(request.user))
+        return Response(OrderSerializer(cart).data)
 
-        # If cart has ID, get from database with prefetch
-        if cart_id := cart.get("id"):
-            try:
-                from orders.models import Order
 
-                return (
-                    Order.objects.select_related("user")
-                    .prefetch_related("items__service__category")
-                    .get(id=cart_id)
-                )
-            except Order.DoesNotExist:
-                pass
+class CartItemsView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
 
-        # Create new cart if none exists
-        from orders.models import Order
+    @extend_schema(request=CartItemCreateSerializer, responses={200: OrderSerializer})
+    @transaction.atomic
+    def post(self, request):
+        serializer = CartItemCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
 
-        return Order.objects.create(
-            user=self.request.user,
-            _status="draft",
-            _payment_status="unpaid",
-            customer_name=getattr(self.request.user, "first_name", "")
-            or self.request.user.username,
-            customer_address="",
-            subtotal=0,
-            tax=0,
-            total=0,
+        service = get_object_or_404(
+            Service,
+            pk=serializer.validated_data["service_id"],
+            is_active=True,
+        )
+        quantity = serializer.validated_data["quantity"]
+
+        cart, _ = Order.objects.select_for_update().get_or_create(
+            user=request.user,
+            status=Order.Status.DRAFT,
+            defaults={"payment_status": Order.PaymentStatus.UNPAID},
         )
 
-
-class AddToCartView(UnifiedBaseGenericView):
-    """Add service to cart using O(1) hash map operations"""
-
-    serializer_class = CartAddSerializer
-    service_class = CartService
-
-    def get_permissions(self):
-        from ..permissions import UniversalObjectPermission
-
-        return [permissions.IsAuthenticated(), UniversalObjectPermission()]
-
-    def post(self, request, *args, **kwargs) -> Response:
-        """Add service to cart with optimized performance"""
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-
-        service_id = serializer.validated_data["service_id"]
-        quantity = serializer.validated_data["qty"]
-
-        try:
-            order = self.get_service().add_to_cart(
-                user=request.user,
-                service_id=service_id,
-                quantity=quantity,
+        item, created = OrderItem.objects.get_or_create(
+            order=cart,
+            service=service,
+            defaults={"quantity": quantity, "unit_price": service.price},
+        )
+        if not created:
+            OrderItem.objects.filter(pk=item.pk).update(
+                quantity=F("quantity") + quantity,
+                unit_price=service.price,
             )
 
-            # Handle both dict (Redis) and Order (DB) responses
-            if isinstance(order, dict):
-                return Response(order)
-            else:
-                serializer = OrderSerializer(order)
-                return Response(serializer.data)
-
-        except ValueError as e:
-            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception:
-            return Response(
-                {"detail": "Failed to add item to cart"},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
+        cart.recalculate_totals(SiteSettings.load().tax_multiplier)
+        return Response(_serialize_cart(cart))
 
 
-class RemoveFromCartView(UnifiedBaseGenericView):
-    """Remove service from cart using O(1) hash map operations"""
-
-    serializer_class = CartRemoveSerializer
+class CartItemDetailView(APIView):
     permission_classes = [permissions.IsAuthenticated]
-    service_class = CartService
 
-    def post(self, request, *args, **kwargs) -> Response:
-        """Remove service from cart with optimized performance"""
-        serializer = self.get_serializer(data=request.data)
+    @extend_schema(request=CartItemUpdateSerializer, responses={200: OrderSerializer})
+    @transaction.atomic
+    def patch(self, request, service_id: int):
+        serializer = CartItemUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        quantity = serializer.validated_data["quantity"]
 
-        service_id = serializer.validated_data["service_id"]
+        cart = get_object_or_404(Order, user=request.user, status=Order.Status.DRAFT)
+        item = get_object_or_404(OrderItem, order=cart, service_id=service_id)
 
-        try:
-            order = self.get_service().remove_from_cart(
-                user=request.user,
-                service_id=service_id,
-            )
+        if quantity == 0:
+            item.delete()
+        else:
+            item.quantity = quantity
+            item.save(update_fields=["quantity", "updated_at"])
 
-            # Handle both dict (Redis) and Order (DB) responses
-            if isinstance(order, dict):
-                return Response(order)
-            else:
-                serializer = OrderSerializer(order)
-                return Response(serializer.data)
+        cart.recalculate_totals(SiteSettings.load().tax_multiplier)
+        return Response(_serialize_cart(cart))
 
-        except ValueError as e:
-            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception:
-            return Response(
-                {"detail": "Failed to remove item from cart"},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
+    @extend_schema(responses={200: OrderSerializer})
+    @transaction.atomic
+    def delete(self, request, service_id: int):
+        cart = get_object_or_404(Order, user=request.user, status=Order.Status.DRAFT)
+        deleted_count, _ = OrderItem.objects.filter(order=cart, service_id=service_id).delete()
+        if deleted_count == 0:
+            return Response({"detail": "Cart item not found."}, status=status.HTTP_404_NOT_FOUND)
 
-
-class UpdateCartItemQuantityView(UnifiedBaseGenericView):
-    """Update cart item quantity using O(1) hash map operations"""
-
-    serializer_class = CartAddSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    service_class = CartService
-
-    def post(self, request, *args, **kwargs) -> Response:
-        """Update cart item quantity with optimized performance"""
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-
-        service_id = serializer.validated_data["service_id"]
-        quantity = serializer.validated_data["qty"]
-
-        if quantity <= 0:
-            return Response(
-                {"detail": "Quantity must be greater than 0"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        try:
-            order = self.get_service().update_cart_item_quantity(
-                user=request.user,
-                service_id=service_id,
-                quantity=quantity,
-            )
-
-            # Handle both dict (Redis) and Order (DB) responses
-            if isinstance(order, dict):
-                return Response(order)
-            else:
-                serializer = OrderSerializer(order)
-                return Response(serializer.data)
-
-        except ValueError as e:
-            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception:
-            return Response(
-                {"detail": "Failed to update cart item quantity"},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
+        cart.recalculate_totals(SiteSettings.load().tax_multiplier)
+        return Response(_serialize_cart(cart))

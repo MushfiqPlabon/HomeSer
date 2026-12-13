@@ -1,107 +1,52 @@
 import os
+import sys
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 
-from decouple import Config, RepositoryEmpty, RepositoryEnv
+import dj_database_url
+from dotenv import load_dotenv
 
-# Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Load configuration with .env file taking precedence over system environment variables
-# Check if .env file exists in BASE_DIR
-env_file_path = BASE_DIR / ".env"
-if env_file_path.exists():
-    # To ensure .env file takes precedence over environment variables,
-    # we'll create a custom config class that checks the .env file first
-    import os
+# Load backend/.env first, then monorepo root .env as fallback
+load_dotenv(BASE_DIR / ".env")
+load_dotenv(BASE_DIR.parent / ".env")
 
-    from decouple import RepositoryEmpty, RepositoryEnv
 
-    class EnvFileFirstConfig:
-        def __init__(self, env_file_path):
-            self.env_repo = RepositoryEnv(str(env_file_path))
-            self.sys_repo = RepositoryEmpty()
+def env_bool(key: str, default: bool = False) -> bool:
+    val = os.environ.get(key)
+    if val is None:
+        return default
+    return val.strip().lower() in {"1", "true", "yes", "on"}
 
-        def __call__(self, key, default=None, cast=None):
-            # First try to get from .env file
-            try:
-                value = self.env_repo[key]
-                if value is not None:
-                    if cast is not None:
-                        if cast is bool:
-                            value = value.lower() in [
-                                "1",
-                                "yes",
-                                "true",
-                                "on",
-                                "y",
-                                "t",
-                            ]
-                        elif cast is int:
-                            value = int(value)
-                        elif cast is float:
-                            value = float(value)
-                        else:
-                            value = cast(value)
-                    return value
-            except KeyError:
-                pass
 
-            # Then try system environment
-            try:
-                value = self.sys_repo[key]
-                if value is not None:
-                    if cast is not None:
-                        if cast is bool:
-                            value = value.lower() in [
-                                "1",
-                                "yes",
-                                "true",
-                                "on",
-                                "y",
-                                "t",
-                            ]
-                        elif cast is int:
-                            value = int(value)
-                        elif cast is float:
-                            value = float(value)
-                        else:
-                            value = cast(value)
-                    return value
-            except KeyError:
-                pass
+def env_list(key: str, default: list[str]) -> list[str]:
+    val = os.environ.get(key)
+    if not val:
+        return default
+    return [item.strip() for item in val.split(",") if item.strip()]
 
-            # Return default if both sources fail
-            return default
 
-    config = EnvFileFirstConfig(str(env_file_path))
-else:
-    # Load only from system environment variables
-    config = Config(RepositoryEmpty())
+TESTING = "pytest" in sys.modules or "test" in sys.argv
+DEBUG = env_bool("DEBUG", False)
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = config("SECRET_KEY", default="django-insecure-change-me-in-production")
+SECRET_KEY = os.environ.get("SECRET_KEY", "").strip()
+if not SECRET_KEY:
+    if DEBUG or TESTING:
+        SECRET_KEY = "django-insecure-local-dev-only-change-in-production"
+    else:
+        raise RuntimeError("SECRET_KEY environment variable is required when DEBUG=False.")
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = config("DEBUG", default=True, cast=bool)
-
-# Control whether to populate advanced structures on startup
-POPULATE_ADVANCED_STRUCTURES_ON_STARTUP = config(
-    "POPULATE_ADVANCED_STRUCTURES_ON_STARTUP", default=False, cast=bool
+VERCEL_URL = os.environ.get("VERCEL_URL", "").strip()
+ALLOWED_HOSTS = env_list(
+    "ALLOWED_HOSTS",
+    ["localhost", "127.0.0.1", "backend", "testserver"],
 )
-
-# Vercel deployment settings
-VERCEL_URL = os.environ.get("VERCEL_URL")
 if VERCEL_URL:
-    ALLOWED_HOSTS = [VERCEL_URL, "localhost", "127.0.0.1", "testserver", ".vercel.app"]
-    CSRF_TRUSTED_ORIGINS = [f"https://{VERCEL_URL}", "https://*.vercel.app"]
-else:
-    ALLOWED_HOSTS = config(
-        "ALLOWED_HOSTS", default="localhost,127.0.0.1,testserver"
-    ).split(",")
+    ALLOWED_HOSTS.extend([VERCEL_URL, ".vercel.app"])
+    ALLOWED_HOSTS = list(dict.fromkeys(ALLOWED_HOSTS))
 
-
-# Application definition
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -110,29 +55,19 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "whitenoise.runserver_nostatic",
     "django.contrib.staticfiles",
-    # Third party apps
+    # Third-party
     "rest_framework",
     "rest_framework_simplejwt",
-    "rest_framework_simplejwt.token_blacklist",  # Required for refresh token rotation
+    "rest_framework_simplejwt.token_blacklist",
     "corsheaders",
-    "cloudinary_storage",
-    "cloudinary",
-    "drf_spectacular",  # Add this for Swagger/OpenAPI documentation
-    "guardian",  # Add django-guardian for RBAC
-    "django_ratelimit",  # Add django-ratelimit for rate limiting
+    "django_filters",
+    "drf_spectacular",
     # Local apps
     "accounts",
     "services",
     "orders",
     "payments",
     "api",
-    "utils",
-    # Third party apps (added for complexity reduction)
-    "model_utils",
-    "cachalot",
-    "rest_framework_extensions",
-    # Additional apps for performance optimization
-    # "dramatiq",  # Not used in Vercel deployment - background tasks are synchronous
 ]
 
 MIDDLEWARE = [
@@ -152,9 +87,7 @@ ROOT_URLCONF = "homeser.urls"
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
-        "DIRS": [
-            BASE_DIR / "templates",  # Add this line
-        ],
+        "DIRS": [BASE_DIR / "templates"],
         "APP_DIRS": True,
         "OPTIONS": {
             "context_processors": [
@@ -168,414 +101,199 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = "homeser.wsgi.app"
-ASGI_APPLICATION = "homeser.asgi.app"
 
-# Database
-# Always use SQLite for local development unless explicitly overridden
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
-    },
-}
-
-# Check if we have individual database credentials
-# Explicitly check for empty strings since python-dotenv returns None for missing keys
-DB_NAME = config("dbname", default=None)
-DB_USER = config("user", default=None)
-DB_PASSWORD = config("password", default=None)
-DB_HOST = config("host", default=None)
-DB_PORT = config("port", default=None)
-
-# Only use PostgreSQL if ALL database credentials are provided and not empty/null
-# This ensures we don't accidentally try to connect to PostgreSQL with partial credentials
-DB_CREDENTIALS = [DB_NAME, DB_USER, DB_PASSWORD, DB_HOST, DB_PORT]
-if all(cred is not None and str(cred).strip() != "" for cred in DB_CREDENTIALS):
-    DATABASES["default"] = {
-        "ENGINE": "django.db.backends.postgresql",
-        "NAME": DB_NAME,
-        "USER": DB_USER,
-        "PASSWORD": DB_PASSWORD,
-        "HOST": DB_HOST,
-        "PORT": DB_PORT,
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+if DATABASE_URL and not TESTING:
+    DATABASES = {"default": dj_database_url.parse(DATABASE_URL, conn_max_age=600)}
+elif DATABASE_URL and TESTING and env_bool("USE_TEST_DATABASE_URL", False):
+    DATABASES = {"default": dj_database_url.parse(DATABASE_URL, conn_max_age=60)}
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": BASE_DIR / "db.sqlite3",
+        }
     }
-elif config("DATABASE_URL", default=None):
-    # Fallback to DATABASE_URL if individual credentials are not provided
-    import dj_database_url
 
-    DATABASES["default"] = dj_database_url.parse(config("DATABASE_URL"))
-
-# Password validation
 AUTH_PASSWORD_VALIDATORS = [
-    {
-        "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator",
-    },
-    {
-        "NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
-        "OPTIONS": {
-            "min_length": 8,
-        },
-    },
-    {
-        "NAME": "django.contrib.auth.password_validation.CommonPasswordValidator",
-    },
-    {
-        "NAME": "django.contrib.auth.password_validation.NumericPasswordValidator",
-    },
-    {
-        "NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
-        "OPTIONS": {
-            "min_length": 12,
-        },
-    },
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 8}},
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
 
-# Internationalization
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
 
-# Static files (CSS, JavaScript, Images)
 STATIC_URL = "/static/"
-STATIC_ROOT = os.path.join(BASE_DIR, "staticfiles")
-STATICFILES_STORAGE = "whitenoise.storage.CompressedManifestStaticFilesStorage"  # For production, handles compression and unique filenames for caching.
+STATIC_ROOT = BASE_DIR / "staticfiles"
 
-# Media files
 MEDIA_URL = "/media/"
-MEDIA_ROOT = os.path.join(BASE_DIR, "media")
+MEDIA_ROOT = BASE_DIR / "media"
 
-# Default primary key field type
+CLOUDINARY_URL = os.environ.get("CLOUDINARY_URL", "").strip()
+STORAGES = {
+    "default": {
+        "BACKEND": (
+            "homeser.storage.CloudinaryMediaStorage"
+            if CLOUDINARY_URL
+            else "django.core.files.storage.FileSystemStorage"
+        ),
+    },
+    "staticfiles": {
+        "BACKEND": (
+            "django.contrib.staticfiles.storage.StaticFilesStorage"
+            if TESTING
+            else "whitenoise.storage.CompressedManifestStaticFilesStorage"
+        ),
+    },
+}
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
-
-# Custom User Model
 AUTH_USER_MODEL = "accounts.User"
 
-# Authentication backends
-AUTHENTICATION_BACKENDS = [
-    "django.contrib.auth.backends.ModelBackend",  # Default backend
-    "guardian.backends.ObjectPermissionBackend",  # Django Guardian backend
-]
+CACHE_TTL = int(os.environ.get("CACHE_TTL", "900"))
+REDIS_URL = os.environ.get("REDIS_URL", "").strip()
 
-# REST Framework configuration
+if REDIS_URL and not TESTING:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
+            "KEY_PREFIX": "homeser",
+            "TIMEOUT": CACHE_TTL,
+        }
+    }
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "homeser-local",
+            "TIMEOUT": CACHE_TTL,
+        }
+    }
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework_simplejwt.authentication.JWTAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": [
-        "rest_framework.permissions.IsAuthenticatedOrReadOnly",  # Allow read-only access for unauthenticated users
+        "rest_framework.permissions.IsAuthenticatedOrReadOnly",
     ],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,
-    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",  # Add this for DRF Spectacular
-    "DEFAULT_RENDERER_CLASSES": [
-        "rest_framework.renderers.JSONRenderer",  # Only return JSON by default
+    "DEFAULT_FILTER_BACKENDS": [
+        "django_filters.rest_framework.DjangoFilterBackend",
+        "rest_framework.filters.OrderingFilter",
     ],
-    "DEFAULT_THROTTLE_CLASSES": [
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_RENDERER_CLASSES": [
+        "rest_framework.renderers.JSONRenderer",
+    ],
+    "EXCEPTION_HANDLER": "api.exceptions.api_exception_handler",
+    "DEFAULT_THROTTLE_CLASSES": []
+    if TESTING
+    else [
         "rest_framework.throttling.AnonRateThrottle",
         "rest_framework.throttling.UserRateThrottle",
     ],
     "DEFAULT_THROTTLE_RATES": {
-        "anon": "100/hour",
-        "user": "1000/hour",
-        "login_attempts": "5/hour",  # Specific rate limit for login attempts to prevent brute force
-        "registration": "5/hour",  # Rate limit for registration attempts
+        "anon": "200/hour",
+        "user": "2000/hour",
+        "login": "10/minute",
+        "register": "10/hour",
     },
 }
-
-# JWT Configuration
 
 SIMPLE_JWT = {
-    "ACCESS_TOKEN_LIFETIME": timedelta(
-        minutes=15
-    ),  # Reduced from 60 to 15 minutes for better security
-    "REFRESH_TOKEN_LIFETIME": timedelta(days=1),  # Reduced from 7 to 1 day
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
     "ROTATE_REFRESH_TOKENS": True,
-    "BLACKLIST_AFTER_ROTATION": True,  # Add refresh tokens to blacklist after use
-    "UPDATE_LAST_LOGIN": True,  # Update last login time
-    # Token identifiers for better security
-    "SLIDING_TOKEN_REFRESH_EXP_CLAIM": "refresh_exp",
-    "SLIDING_TOKEN_LIFETIME": timedelta(minutes=15),
-    "SLIDING_TOKEN_REFRESH_LIFETIME": timedelta(days=1),
-    # Security enhancements
+    "BLACKLIST_AFTER_ROTATION": True,
+    "UPDATE_LAST_LOGIN": True,
     "ALGORITHM": "HS256",
-    "SIGNING_KEY": config(
-        "SIGNING_KEY", default="your-very-secure-signing-key-change-in-production"
-    ),
-    "VERIFYING_KEY": "",
-    "AUDIENCE": None,
-    "ISSUER": None,
-    "JWK_URL": None,
-    "USER_ID_FIELD": "id",
-    "USER_ID_CLAIM": "user_id",
-    "USER_AUTHENTICATION_RULE": "rest_framework_simplejwt.authentication.default_user_authentication_rule",
-    "AUTH_TOKEN_CLASSES": ("rest_framework_simplejwt.tokens.AccessToken",),
-    "TOKEN_TYPE_CLAIM": "token_type",
-    "TOKEN_USER_CLASS": "rest_framework_simplejwt.models.TokenUser",
-    "JTI_CLAIM": "jti",  # JWT ID for token tracking
-    # Custom claims
-    "TOKEN_OBTAIN_SERIALIZER": "rest_framework_simplejwt.serializers.TokenObtainPairSerializer",
-    "SLIDING_TOKEN_OBTAIN_SERIALIZER": "rest_framework_simplejwt.serializers.TokenObtainSlidingSerializer",
-    "SLIDING_TOKEN_REFRESH_SERIALIZER": "rest_framework_simplejwt.serializers.TokenRefreshSlidingSerializer",
-    # Cookie settings for httpOnly cookies
-    "AUTH_COOKIE": "access_token",  # Name of the access token cookie
-    "REFRESH_COOKIE": "refresh_token",  # Name of the refresh token cookie
-    "AUTH_COOKIE_DOMAIN": None,  # Domain for the cookie (should be set in production)
-    "AUTH_COOKIE_SECURE": config(
-        "AUTH_COOKIE_SECURE", default=False, cast=bool
-    ),  # Only send over HTTPS
-    "AUTH_COOKIE_HTTP_ONLY": True,  # Prevent XSS attacks
-    "AUTH_COOKIE_PATH": "/",  # Cookie path
-    "AUTH_COOKIE_SAMESITE": "Lax",  # CSRF protection
+    "SIGNING_KEY": SECRET_KEY,
+    "AUTH_HEADER_TYPES": ("Bearer",),
 }
 
-# Email Configuration
-EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
-EMAIL_HOST = config("EMAIL_HOST", default="localhost")
-EMAIL_PORT = config("EMAIL_PORT", default=587, cast=int)
-EMAIL_USE_TLS = config("EMAIL_USE_TLS", default=True, cast=bool)
-EMAIL_HOST_USER = config("EMAIL_HOST_USER", default="")
-EMAIL_HOST_PASSWORD = config("EMAIL_HOST_PASSWORD", default="")
-DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL", default="webmaster@localhost")
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
+if EMAIL_HOST and not TESTING:
+    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+    EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+    EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", True)
+    EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+    EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+else:
+    EMAIL_BACKEND = (
+        "django.core.mail.backends.locmem.EmailBackend"
+        if TESTING
+        else "django.core.mail.backends.console.EmailBackend"
+    )
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "noreply@homeser.local")
 
-# Admin email for notifications
-ADMIN_EMAIL = config("ADMIN_EMAIL", default=DEFAULT_FROM_EMAIL)
+FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+BACKEND_URL = os.environ.get("BACKEND_URL", "http://localhost:8000").rstrip("/")
 
-# Cache timeout from environment or default to 15 minutes
-CACHE_TTL = config("CACHE_TTL", default=900, cast=int)
-
-# Cache Configuration - Always use Redis with serverless-optimized settings
-CACHES = {
-    "default": {
-        "BACKEND": "django_redis.cache.RedisCache",
-        "LOCATION": config("REDIS_URL", default="redis://127.0.0.1:6379/1"),
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "CONNECTION_POOL_KWARGS": {
-                "max_connections": 20,  # Limit connections for serverless
-                "retry_on_timeout": True,
-                "health_check_interval": 30,
-                "socket_keepalive": True,
-                "socket_keepalive_options": {},
-            },
-        },
-        "KEY_PREFIX": "homeser",  # Use a consistent key prefix
-        "TIMEOUT": CACHE_TTL,
-    },
-}
-
-# Pusher configuration
-PUSHER_APP_ID = config("PUSHER_APP_ID")
-PUSHER_KEY = config("PUSHER_KEY")
-PUSHER_SECRET = config("PUSHER_SECRET")
-PUSHER_CLUSTER = config("PUSHER_CLUSTER")
-
-
-# Cachalot settings to automatically cache and invalidate ORM queries
-CACHALOT_ENABLED = True
-CACHALOT_CACHE = "default"
-# Tables that should never be cached (useful for frequently updated tables)
-CACHALOT_UNCACHABLE_TABLES = [
-    # Add any tables that change frequently and shouldn't be cached
-    # Example: 'django_session', 'auth_user' if frequently updated
-]
-
-# Additional cachalot settings for optimal performance
-CACHALOT_ONLY_CACHABLE_TABLES = [
-    # If we want to limit caching to only specific tables, we can add them here
-    # This is commented out to cache all tables except those in CACHALOT_UNCACHABLE_TABLES
-]
-
-# Timeout for cached queries in seconds (optional, can be specified per query)
-# CACHALOT_TIMEOUT = 300  # 5 minutes
-
-# Redis configuration for direct connection
-if not VERCEL_URL:
-    REDIS_URL = config("REDIS_URL", default="redis://127.0.0.1:6379/1")
-
-# CORS settings
-CORS_ALLOWED_ORIGINS = config(
+CORS_ALLOWED_ORIGINS = env_list(
     "CORS_ALLOWED_ORIGINS",
-    default="http://localhost:3000,http://127.0.0.1:3000",
-).split(",")
+    ["http://localhost:3000", "http://127.0.0.1:3000"],
+)
+CORS_ALLOW_CREDENTIALS = False
+CORS_ALLOW_ALL_ORIGINS = False
 
-CORS_ALLOW_CREDENTIALS = True
-CORS_ALLOW_ALL_ORIGINS = False  # Disable for security - specific origins are configured in CORS_ALLOWED_ORIGINS
+CSRF_TRUSTED_ORIGINS = env_list(
+    "CSRF_TRUSTED_ORIGINS",
+    ([f"https://{VERCEL_URL}"] if VERCEL_URL else []) + CORS_ALLOWED_ORIGINS,
+)
 
-# Cloudinary configuration
-CLOUDINARY_STORAGE = {
-    "CLOUD_NAME": config("CLOUDINARY_CLOUD_NAME", default=""),
-    "API_KEY": config("CLOUDINARY_API_KEY", default=""),
-    "API_SECRET": config("CLOUDINARY_API_SECRET", default=""),
-}
+# Payment gateway
+SSLCOMMERZ_STORE_ID = os.environ.get("SSLCOMMERZ_STORE_ID", "testbox")
+SSLCOMMERZ_STORE_PASS = os.environ.get("SSLCOMMERZ_STORE_PASS", "qwerty")
+SSLCOMMERZ_IS_SANDBOX = env_bool("SSLCOMMERZ_IS_SANDBOX", True)
+SSLCOMMERZ_MOCK = env_bool("SSLCOMMERZ_MOCK", DEBUG or TESTING)
 
-if CLOUDINARY_STORAGE["CLOUD_NAME"]:
-    DEFAULT_FILE_STORAGE = "cloudinary_storage.storage.MediaCloudinaryStorage"
+DEFAULT_TAX_RATE = Decimal("0.05")
 
-# Security Headers
-SECURE_BROWSER_XSS_FILTER = True
-SECURE_CONTENT_TYPE_NOSNIFF = True
-SECURE_HSTS_SECONDS = 31536000  # 1 year
-SECURE_HSTS_INCLUDE_SUBDOMAINS = True
-SECURE_HSTS_PRELOAD = True
-SECURE_SSL_REDIRECT = config("SECURE_SSL_REDIRECT", default=False, cast=bool)
-SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
-SESSION_COOKIE_SECURE = config("SESSION_COOKIE_SECURE", default=False, cast=bool)
-CSRF_COOKIE_SECURE = config("CSRF_COOKIE_SECURE", default=False, cast=bool)
-X_FRAME_OPTIONS = "DENY"
-
-# Additional Security Headers
-SECURE_CROSS_ORIGIN_OPENER_POLICY = "same-origin"
-SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
-
-# SSLCOMMERZ Configuration
-SSLCOMMERZ_STORE_ID = config("SSLCOMMERZ_STORE_ID", default="testbox")
-SSLCOMMERZ_STORE_PASS = config("SSLCOMMERZ_STORE_PASS", default="qwerty")
-SSLCOMMERZ_IS_SANDBOX = config("SSLCOMMERZ_IS_SANDBOX", default=True, cast=bool)
-
-# Frontend and Backend URLs
-FRONTEND_URL = config("FRONTEND_URL", default="http://localhost:3000")
-BACKEND_URL = config("BACKEND_URL", default="http://localhost:8000")
-
-# DRF Spectacular settings for Swagger/OpenAPI documentation
 SPECTACULAR_SETTINGS = {
     "TITLE": "HomeSer API",
-    "DESCRIPTION": """
-    HomeSer API provides comprehensive endpoints for home service management.
-    This includes user authentication, service listings, bookings, and provider management.
-    
-    A comprehensive household service platform API that allows users to:
-    - Browse various household services
-    - Register and login to user accounts
-    - Book services and manage orders
-    - Leave reviews for completed services
-    
-    ## Authentication
-    - Public endpoints (e.g., service browsing) don't require authentication
-    - Private endpoints (e.g., booking, order management) require JWT tokens
-    - Staff endpoints require admin privileges
-    
-    ## Getting Started
-    1. Register a new account or login with existing credentials
-    2. Use the JWT tokens in the authorization header for private endpoints
-    3. Browse services and make bookings as needed
-    """,
-    "VERSION": "1.0.0",
+    "DESCRIPTION": "Household services marketplace API",
+    "VERSION": "2.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "SCHEMA_PATH_PREFIX": "/api/",
     "COMPONENT_SPLIT_REQUEST": True,
-    "DISABLE_ERRORS_AND_WARNINGS": True,
+    "DISABLE_ERRORS_AND_WARNINGS": False,
+    "ENUM_NAME_OVERRIDES": {
+        "UserRoleEnum": "accounts.models.User.Role",
+        "OrderStatusEnum": "orders.models.Order.Status",
+        "PaymentStatusEnum": "payments.models.Payment.Status",
+    },
 }
 
-# Guardian settings
-GUARDIAN_RAISE_403 = True
+# Production security hardening
+SECURE_BROWSER_XSS_FILTER = True
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = "DENY"
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
-# Logging Configuration
+if not DEBUG and not TESTING:
+    SECURE_HSTS_SECONDS = 31536000
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
+    SECURE_SSL_REDIRECT = env_bool("SECURE_SSL_REDIRECT", True)
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
     "formatters": {
-        "verbose": {
-            "format": "{levelname} {asctime} {module} {process:d} {thread:d} {message}",
-            "style": "{",
-        },
-        "simple": {
-            "format": "{levelname} {message}",
-            "style": "{",
-        },
+        "simple": {"format": "{levelname} {name}: {message}", "style": "{"},
     },
     "handlers": {
-        "console": {
-            "level": "INFO",
-            "class": "logging.StreamHandler",
-            "formatter": "simple",
-        },
+        "console": {"class": "logging.StreamHandler", "formatter": "simple"},
     },
-    "root": {
-        "handlers": ["console"],
-        "level": "INFO",
-    },
-    "loggers": {
-        "django": {
-            "handlers": ["console"],
-            "level": "INFO",
-            "propagate": False,
-        },
-        "api": {
-            "handlers": ["console"],
-            "level": "INFO",
-            "propagate": False,
-        },
-        "api.services": {
-            "handlers": ["console"],
-            "level": "DEBUG",
-            "propagate": False,
-        },
-        "api.lock_free_cart": {
-            "handlers": ["console"],
-            "level": "INFO",
-            "propagate": False,
-        },
-        "utils": {
-            "handlers": ["console"],
-            "level": "INFO",
-            "propagate": False,
-        },
-    },
+    "root": {"handlers": ["console"], "level": "INFO"},
 }
-
-# Dramatiq Configuration - Not used in Vercel deployment, background tasks are synchronous
-# DRAMATIQ_BROKER = {
-#     "BROKER": "dramatiq.brokers.redis.RedisBroker",
-#     "OPTIONS": {
-#         "url": config.get("REDIS_URL", "redis://127.0.0.1:6379/2"),
-#     },
-#     "MIDDLEWARE": [
-#         "dramatiq.middleware.AgeLimit",
-#         "dramatiq.middleware.TimeLimit",
-#         "dramatiq.middleware.Callbacks",
-#         "dramatiq.middleware.Retries",
-#         "django_dramatiq.middleware.DbConnectionsMiddleware",
-#     ]
-# }
-#
-# DRAMATIQ_WORKER = {
-#     "MIDDLEWARE": [
-#         "dramatiq.middleware.AgeLimit",
-#         "dramatiq.middleware.TimeLimit",
-#         "dramatiq.middleware.Callbacks",
-#         "dramatiq.middleware.Retries",
-#         "django_dramatiq.middleware.DbConnectionsMiddleware",
-#     ]
-# }
-
-# Opentelemetry Configuration
-if config("ENABLE_OPENTELEMETRY", default=False, cast=bool):
-    INSTALLED_APPS += ["opentelemetry.instrumentation.django"]
-
-# Sentry Configuration
-if config("SENTRY_DSN", default=None):
-    import sentry_sdk
-    from sentry_sdk.integrations.django import DjangoIntegration
-
-    sentry_sdk.init(
-        dsn=config("SENTRY_DSN"),
-        integrations=[DjangoIntegration()],
-        # Set traces_sample_rate to 1.0 to capture 100%
-        # of transactions for performance monitoring.
-        # We recommend adjusting this value in production.
-        traces_sample_rate=1.0,
-        # If you wish to associate users to errors (assuming you are using
-        # django.contrib.auth) you may enable sending PII data.
-        send_default_pii=True,
-    )
-
-# MeiliSearch Configuration - Not used in Vercel deployment, using PostgreSQL full-text search instead
-# MEILISEARCH_CONFIG = {
-#     "host": config.get("MEILISEARCH_HOST", "http://127.0.0.1:7700"),
-#     "api_key": config.get("MEILISEARCH_MASTER_KEY", "masterKey"),
-# }
-
-# RedisBloom Configuration
-if not VERCEL_URL:
-    REDISBLOOM_HOST = config("REDISBLOOM_HOST", default="redis://127.0.0.1:6379")

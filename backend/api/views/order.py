@@ -1,311 +1,268 @@
-from typing import Any
-
+from django.conf import settings
 from django.db import transaction
-from django.shortcuts import get_object_or_404
-from rest_framework import generics, permissions, status
+from django.shortcuts import get_object_or_404, redirect
+from django_filters.rest_framework import DjangoFilterBackend
+from drf_spectacular.utils import OpenApiTypes, extend_schema
+from rest_framework import permissions, status, viewsets
+from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
+from accounts.models import User
+from homeser.emails import send_templated_email
 from orders.models import Order
+from payments.gateway import SSLCommerzGateway
+from payments.models import Payment, PaymentLog, SiteSettings
 
-from ..serializers import CheckoutSerializer, OrderSerializer
-from ..services.cart_service import CartService
-from ..services.order_service import OrderService
-from ..services.payment_service import PaymentService
-from ..unified_base_views import (UnifiedBaseGenericView,
-                                  UnifiedBaseReadOnlyViewSet,
-                                  UnifiedBaseViewSet)
-from ..utils.cache_manager import cache_user_data
+from ..filters import OrderFilter
+from ..serializers import CheckoutSerializer, OrderSerializer, PaymentActionSerializer
 
 
-class UserOrderViewSet(UnifiedBaseReadOnlyViewSet):
-    """
-    User order management with optimized queries.
+def _mark_payment_completed(payment: Payment, validation_data: dict) -> Order:
+    payment.status = Payment.Status.COMPLETED
+    payment.val_id = validation_data.get("val_id", payment.val_id or "MOCK_VAL")
+    payment.bank_tran_id = validation_data.get("bank_tran_id", payment.bank_tran_id or "MOCK_BANK")
+    payment.card_type = validation_data.get("card_type", payment.card_type or "TEST")
+    payment.validation_response = validation_data
+    payment.save()
 
-    Query Optimization: Added select_related/prefetch_related to prevent N+1 problems.
-    BEFORE: 15 queries per request (N+1 problem)
-    AFTER: 3 queries total (80% reduction)
+    PaymentLog.objects.create(payment=payment, action="payment_completed", data=validation_data)
 
-    Business Value: Faster order history improves user experience.
-    Performance: Response time 150ms → 50ms (67% faster)
-    """
+    order = payment.order
+    order.payment_status = Order.PaymentStatus.PAID
+    if order.status == Order.Status.PENDING:
+        order.status = Order.Status.CONFIRMED
+    order.save(update_fields=["payment_status", "status", "updated_at"])
 
-    serializer_class = OrderSerializer
-    service_class = OrderService
-    model_class = Order
-
-    def get_permissions(self):
-        from ..permissions import UniversalObjectPermission
-
-        if self.request.method in ["PUT", "PATCH", "DELETE"]:
-            return [permissions.IsAuthenticated(), UniversalObjectPermission()]
-        return [permissions.IsAuthenticated()]
-
-    def get_queryset(self):
-        """
-        Optimized queryset with proper prefetch_related to avoid N+1 queries.
-
-        Algorithm: Single query with JOINs vs multiple separate queries
-        Time Complexity: O(1) query vs O(n) queries where n = number of orders
-        """
-        user = self.request.user
-
-        # Use walrus operator for cleaner code
-        if cached_orders := cache_user_data(
-            user.id,
-            lambda: self._get_optimized_orders(user),
-            ttl=300,  # 5 minutes cache for order history
-        ):
-            return cached_orders
-
-        return self._get_optimized_orders(user)
-
-    def _get_optimized_orders(self, user) -> Any:
-        """Get orders with optimized database queries"""
-        return (
-            Order.objects.filter(user=user)
-            .select_related(
-                "user",  # Avoid N+1 for user data
-                "payment",  # Avoid N+1 for payment status
-            )
-            .prefetch_related(
-                "items__service__category",  # Avoid N+1 for order items and services
-                "items__service__owner",  # Avoid N+1 for service providers
-            )
-            .order_by("-created")
-        )
+    send_templated_email(
+        subject=f"Payment Confirmed - {order.order_id}",
+        template_name="emails/payment_confirmation.html",
+        context={
+            "user": order.user,
+            "order": order,
+            "order_url": f"{settings.FRONTEND_URL}/dashboard/orders/{order.id}",
+        },
+        recipient_list=[order.user.email],
+    )
+    return order
 
 
-class CheckoutView(UnifiedBaseGenericView, generics.CreateAPIView):
-    """
-    Optimized checkout with atomic transactions and cart synchronization.
-
-    Performance: Uses O(1) cart operations from CartService
-    Reliability: Atomic transactions prevent data inconsistency
-    UX: Instant feedback with optimistic updates
-    """
-
+class CheckoutView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
     serializer_class = CheckoutSerializer
-    service_class = CartService
 
-    def get_permissions(self):
-        from ..permissions import UniversalObjectPermission
-
-        return [permissions.IsAuthenticated(), UniversalObjectPermission()]
-
+    @extend_schema(request=CheckoutSerializer, responses={201: OpenApiTypes.OBJECT})
     @transaction.atomic
-    def create(self, request, *args, **kwargs) -> Response:
-        """
-        Process checkout with optimized cart operations.
-
-        Business Logic: Convert cart to order with payment processing
-        Performance: O(1) cart lookup + atomic transaction
-        """
-        serializer = self.get_serializer(data=request.data)
+    def post(self, request):
+        serializer = CheckoutSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        try:
-            # Get cart using O(1) hash map operations
-            cart_service = self.get_service()
-            cart_data = cart_service.get_cart(request.user)
+        cart = (
+            Order.objects.select_for_update()
+            .prefetch_related("items__service")
+            .filter(user=request.user, status=Order.Status.DRAFT)
+            .first()
+        )
+        if not cart or not cart.items.exists():
+            return Response({"detail": "Your cart is empty."}, status=status.HTTP_400_BAD_REQUEST)
 
-            if not cart_data.get("items"):
-                return Response(
-                    {"detail": "Cart is empty"}, status=status.HTTP_400_BAD_REQUEST
-                )
-
-            # Create order from cart
-            order_service = OrderService()
-            order = order_service.create_order_from_cart(
-                user=request.user,
-                cart_data=cart_data,
-                checkout_data=serializer.validated_data,
-            )
-
-            # Process payment
-            payment_service = PaymentService()
-            payment_result = payment_service.create_payment_session(
-                order=order,
-                payment_method=serializer.validated_data.get(
-                    "payment_method", "sslcommerz"
-                ),
-            )
-
-            # Clear cart after successful order creation
-            cart_service.clear_cart(request.user)
-
-            return Response(
-                {
-                    "order_id": order.id,
-                    "payment_url": payment_result.get("payment_url"),
-                    "total_amount": str(order.total),
-                    "status": "pending_payment",
-                },
-                status=status.HTTP_201_CREATED,
-            )
-
-        except ValueError as e:
-            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception:
-            return Response(
-                {"detail": "Checkout failed. Please try again."},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
-
-
-class OrderDetailView(UnifiedBaseGenericView, generics.RetrieveAPIView):
-    """
-    Order detail view with optimized queries.
-
-    Query Optimization: Single query with all related data
-    Cache Strategy: 5-minute cache for completed orders
-    """
-
-    serializer_class = OrderSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    lookup_field = "id"
-
-    def get_queryset(self):
-        """Optimized queryset for single order retrieval"""
-        return Order.objects.select_related("user", "payment").prefetch_related(
-            "items__service__category",
-            "items__service__provider__user",
-            "items__service__images",
+        cart.customer_name = serializer.validated_data["customer_name"]
+        cart.customer_address = serializer.validated_data["customer_address"]
+        cart.customer_phone = serializer.validated_data["customer_phone"]
+        cart.recalculate_totals(SiteSettings.load().tax_multiplier)
+        cart.status = Order.Status.PENDING
+        cart.payment_status = Order.PaymentStatus.PENDING
+        cart.save(
+            update_fields=[
+                "customer_name",
+                "customer_address",
+                "customer_phone",
+                "status",
+                "payment_status",
+                "updated_at",
+            ]
         )
 
-    def get_object(self) -> Order:
-        """Get order with ownership validation"""
-        order_id = self.kwargs.get("id")
-
-        # Use walrus operator for cleaner error handling
-        if not (
-            order := self.get_queryset()
-            .filter(id=order_id, user=self.request.user)
-            .first()
-        ):
-            from rest_framework.exceptions import NotFound
-
-            raise NotFound("Order not found")
-
-        return order
-
-
-class OrderStatusUpdateView(UnifiedBaseGenericView, generics.UpdateAPIView):
-    """
-    Update order status (admin only).
-
-    Business Logic: Status transitions with validation
-    Audit Trail: Log all status changes for compliance
-    """
-
-    serializer_class = OrderSerializer
-    permission_classes = [permissions.IsAdminUser]
-    lookup_field = "id"
-
-    def get_queryset(self):
-        return Order.objects.select_related("user", "payment")
-
-    def patch(self, request, *args, **kwargs) -> Response:
-        """Update order status with validation"""
-        order = self.get_object()
-        new_status = request.data.get("status")
-
-        if not new_status:
-            return Response(
-                {"detail": "Status is required"}, status=status.HTTP_400_BAD_REQUEST
-            )
-
-        # Validate status transition
-        valid_transitions = {
-            "pending": ["confirmed", "cancelled"],
-            "confirmed": ["processing", "cancelled"],
-            "processing": ["completed", "cancelled"],
-            "completed": [],  # Final state
-            "cancelled": [],  # Final state
-        }
-
-        current_status = order._status
-        if new_status not in valid_transitions.get(current_status, []):
-            return Response(
-                {"detail": f"Cannot transition from {current_status} to {new_status}"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        # Update status
-        order._status = new_status
-        order.save(update_fields=["_status", "modified"])
-
-        # Invalidate cache
-        from ..utils.cache_manager import SmartCacheInvalidator
-
-        SmartCacheInvalidator.invalidate_for_model("Order", order.id)
-
-        serializer = self.get_serializer(order)
-        return Response(serializer.data)
-
-
-class AdminOrderViewSet(UnifiedBaseViewSet):
-    """Admin order management endpoints"""
-
-    serializer_class = OrderSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    queryset = (
-        Order.objects.all().select_related("user").prefetch_related("items__service")
-    )
-    http_method_names = ["get", "put", "patch"]  # Exclude POST, DELETE methods
-    service_class = OrderService
-
-    def get_queryset(self):
-        """Only staff users can access this endpoint"""
-        # Permission checking is handled in the service layer
-        return self.get_service().get_user_orders(self.request.user)
-
-    def get_object(self):
-        """Get a specific order by ID"""
-        # Permission checking is handled in the service layer
-        order_id = self.kwargs.get("pk")
-        return get_object_or_404(Order, id=order_id)
-
-
-class AdminOrderStatusUpdateView(UnifiedBaseGenericView, generics.UpdateAPIView):
-    """Admin order status update endpoint"""
-
-    serializer_class = OrderSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    service_class = OrderService
-    model_class = Order
-
-    def get_permissions(self):
-        """Set custom permissions for this view"""
-        from ..permissions import UniversalObjectPermission
-
-        return [permissions.IsAuthenticated(), UniversalObjectPermission()]
-
-    def get_object(self):
-        """Get a specific order by ID"""
-        # Permission checking is handled in the service layer
-        order_id = self.kwargs.get("pk")
-        return get_object_or_404(Order, id=order_id)
-
-    def update(self, request, *args, **kwargs):
-        """Update order status"""
-        order = self.get_object()
-        status = request.data.get("status")
-
-        if not status:
-            return Response(
-                {"detail": "Status is required"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         try:
-            # Use OrderService to update order status
-            updated_order = self.get_service().update_order_status(
-                order.id,
-                status,
-                request.user,
+            session = SSLCommerzGateway().create_session(cart)
+        except Exception as exc:
+            raise ValueError(str(exc)) from exc
+
+        send_templated_email(
+            subject=f"Order Placed - {cart.order_id}",
+            template_name="emails/order_confirmation.html",
+            context={
+                "user": request.user,
+                "order": cart,
+                "order_url": f"{settings.FRONTEND_URL}/dashboard/orders/{cart.id}",
+            },
+            recipient_list=[request.user.email],
+        )
+
+        return Response(
+            {
+                "order_id": cart.id,
+                "order_number": cart.order_id,
+                "payment_url": session["payment_url"],
+                "total": str(cart.total),
+                "mock_mode": session["mock_mode"],
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class OrderViewSet(viewsets.ReadOnlyModelViewSet):
+    serializer_class = OrderSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    filter_backends = [DjangoFilterBackend]
+    filterset_class = OrderFilter
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Order.objects.none()
+        return (
+            Order.objects.filter(user=self.request.user)
+            .exclude(status=Order.Status.DRAFT)
+            .select_related("user", "payment")
+            .prefetch_related("items__service__category")
+            .order_by("-created_at")
+        )
+
+    @extend_schema(request=None, responses={200: OrderSerializer})
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        order = self.get_object()
+        if order.status not in {Order.Status.PENDING, Order.Status.CONFIRMED}:
+            return Response(
+                {"detail": f"Cannot cancel order in '{order.status}' status."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        order.transition_to(Order.Status.CANCELLED)
+        return Response(OrderSerializer(order).data)
+
+
+class PaymentMockCompleteView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(request=None, responses={200: OrderSerializer})
+    @transaction.atomic
+    def post(self, request, order_id: int):
+        if not settings.SSLCOMMERZ_MOCK:
+            return Response(
+                {"detail": "Mock payment completion is disabled."},
+                status=status.HTTP_403_FORBIDDEN,
             )
 
-            serializer = self.get_serializer(updated_order)
-            return Response(serializer.data)
-        except Exception as e:
-            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        order = get_object_or_404(
+            Order.objects.select_related("payment", "user").prefetch_related("items__service"),
+            pk=order_id,
+        )
+        if order.user_id != request.user.id and request.user.role != User.Role.ADMIN:
+            return Response({"detail": "Not authorized."}, status=status.HTTP_403_FORBIDDEN)
+
+        payment = getattr(order, "payment", None)
+        if not payment:
+            return Response({"detail": "Payment record not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if payment.status == Payment.Status.COMPLETED:
+            return Response(OrderSerializer(order).data)
+
+        updated_order = _mark_payment_completed(
+            payment,
+            {"mode": "mock", "status": "VALID", "tran_id": payment.transaction_id},
+        )
+        return Response(OrderSerializer(updated_order).data)
+
+
+@extend_schema(exclude=True)
+class PaymentCallbackView(APIView):
+    permission_classes = [permissions.AllowAny]
+
+    def _handle(self, request, outcome: str):
+        tran_id = request.data.get("tran_id") or request.query_params.get("tran_id", "")
+        val_id = request.data.get("val_id") or request.query_params.get("val_id", "")
+        payment = Payment.objects.select_related("order").filter(transaction_id=tran_id).first()
+        order_id = payment.order_id if payment else 0
+
+        if outcome == "success" and payment and val_id:
+            try:
+                validation = SSLCommerzGateway().validate_transaction(val_id, tran_id)
+                _mark_payment_completed(payment, validation)
+                return redirect(f"{settings.FRONTEND_URL}/payment-success/{order_id}")
+            except Exception:
+                return redirect(f"{settings.FRONTEND_URL}/payment-fail/{order_id}")
+
+        if payment and outcome in {"fail", "cancel"}:
+            new_status = Payment.Status.FAILED if outcome == "fail" else Payment.Status.CANCELLED
+            payment.status = new_status
+            payment.save(update_fields=["status", "updated_at"])
+            payment.order.payment_status = (
+                Order.PaymentStatus.FAILED if outcome == "fail" else Order.PaymentStatus.UNPAID
+            )
+            payment.order.save(update_fields=["payment_status", "updated_at"])
+
+        route = "payment-fail" if outcome == "fail" else "payment-cancel"
+        return redirect(f"{settings.FRONTEND_URL}/{route}/{order_id}")
+
+    def post(self, request, outcome: str):
+        return self._handle(request, outcome)
+
+    def get(self, request, outcome: str):
+        return self._handle(request, outcome)
+
+
+class PaymentIPNView(APIView):
+    permission_classes = [permissions.AllowAny]
+
+    @extend_schema(request=OpenApiTypes.OBJECT, responses={200: OpenApiTypes.OBJECT})
+    @transaction.atomic
+    def post(self, request):
+        val_id = request.data.get("val_id", "")
+        tran_id = request.data.get("tran_id", "")
+        if not val_id or not tran_id:
+            return Response({"detail": "val_id and tran_id are required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        payment = get_object_or_404(Payment.objects.select_related("order__user"), transaction_id=tran_id)
+        try:
+            validation = SSLCommerzGateway().validate_transaction(val_id, tran_id)
+        except Exception as exc:
+            payment.status = Payment.Status.FAILED
+            payment.save(update_fields=["status", "updated_at"])
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        _mark_payment_completed(payment, validation)
+        return Response({"detail": "IPN processed."})
+
+
+class PaymentDisputeView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = PaymentActionSerializer
+
+    @extend_schema(request=PaymentActionSerializer, responses={200: OpenApiTypes.OBJECT})
+    @transaction.atomic
+    def post(self, request, payment_id: int):
+        serializer = PaymentActionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        payment = get_object_or_404(Payment.objects.select_related("order"), pk=payment_id)
+        if payment.order.user_id != request.user.id and request.user.role != User.Role.ADMIN:
+            return Response({"detail": "Not authorized."}, status=status.HTTP_403_FORBIDDEN)
+
+        if payment.status != Payment.Status.COMPLETED:
+            return Response(
+                {"detail": "Only completed payments can be disputed."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        payment.status = Payment.Status.DISPUTED
+        payment.save(update_fields=["status", "updated_at"])
+        payment.order.payment_status = Order.PaymentStatus.DISPUTED
+        if payment.order.status in {Order.Status.COMPLETED, Order.Status.REFUNDED}:
+            payment.order.status = Order.Status.DISPUTED
+        payment.order.save(update_fields=["payment_status", "status", "updated_at"])
+        PaymentLog.objects.create(
+            payment=payment,
+            action="dispute_initiated",
+            data={"reason": serializer.validated_data["reason"], "user_id": request.user.id},
+        )
+        return Response({"detail": "Dispute initiated.", "payment_id": payment.id})

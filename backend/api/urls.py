@@ -1,198 +1,84 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from .drf_extensions_views import (CategoryExtendedViewSet,
-                                   ServiceExtendedViewSet)
-from .views.analytics import EmailAnalyticsView, SentimentAnalyticsView
-from .views.auth import LoginView, LogoutView, RegisterView, TokenRefreshView
-from .views.cart import (AddToCartView, CartView, RemoveFromCartView,
-                         UpdateCartItemQuantityView)
-from .views.category import (CategoryDetailView, CategoryListView,
-                             CategoryViewSet)
-from .views.config import public_config_view
-from .views.order import (AdminOrderStatusUpdateView, AdminOrderViewSet,
-                          CheckoutView, UserOrderViewSet)
-from .views.password_reset_views import (PasswordResetConfirmView,
-                                         PasswordResetRequestView,
-                                         PasswordResetValidateTokenView)
-from .views.payment import (PaymentAnalyticsView, PaymentDisputeView,
-                            PaymentIPNView, PaymentRefundView)
-from .views.review import (AdminReviewViewSet, ReviewDeleteView,
-                           ServiceReviewsView, UserReviewsView)
-from .views.search import (AdvancedSearchView, PopularSearchesView,
-                           SearchAnalyticsView)
-from .views.service import (AdminServiceViewSet, ServiceDetailView,
-                            ServiceListView)
-from .views.service_provider import ServiceProviderServiceViewSet
-from .views.settings import clear_cache, get_settings, update_settings
-from .views.user import AdminPromoteUserView, AdminUserViewSet, ProfileView
-
-# Default router for existing endpoints
-router = DefaultRouter()
-
-# Include existing viewsets
-router.register(r"staff/services", AdminServiceViewSet, basename="service")
-router.register(r"staff/categories", CategoryViewSet, basename="category")
-router.register(r"admin/orders", AdminOrderViewSet, basename="admin-order")
-router.register(r"admin/reviews", AdminReviewViewSet, basename="admin-review")
-router.register(r"admin/users", AdminUserViewSet, basename="admin-user")
-router.register(
-    r"provider/services", ServiceProviderServiceViewSet, basename="provider-service"
+from .views import (
+    AdminAnalyticsView,
+    AdminCategoryViewSet,
+    AdminClearCacheView,
+    AdminOrderViewSet,
+    AdminPaymentViewSet,
+    AdminReviewViewSet,
+    AdminServiceViewSet,
+    AdminSettingsView,
+    AdminUserViewSet,
+    CartItemDetailView,
+    CartItemsView,
+    CartView,
+    CategoryViewSet,
+    ChangePasswordView,
+    CheckoutView,
+    LoginView,
+    LogoutView,
+    MyReviewsListView,
+    OrderViewSet,
+    PasswordResetConfirmView,
+    PasswordResetRequestView,
+    PasswordResetValidateView,
+    PaymentCallbackView,
+    PaymentDisputeView,
+    PaymentIPNView,
+    PaymentMockCompleteView,
+    ProfileView,
+    ProviderServiceViewSet,
+    PublicConfigView,
+    RegisterView,
+    ReviewDetailView,
+    ServiceReviewListCreateView,
+    ServiceViewSet,
+    TokenRefreshView,
 )
 
-# Additional router for user orders
-user_orders_router = DefaultRouter()
-user_orders_router.register(r"orders", UserOrderViewSet, basename="user-order")
+router = DefaultRouter()
+router.register(r"categories", CategoryViewSet, basename="category")
+router.register(r"services", ServiceViewSet, basename="service")
+router.register(r"orders", OrderViewSet, basename="order")
+router.register(r"provider/services", ProviderServiceViewSet, basename="provider-service")
+router.register(r"admin/users", AdminUserViewSet, basename="admin-user")
+router.register(r"admin/categories", AdminCategoryViewSet, basename="admin-category")
+router.register(r"admin/services", AdminServiceViewSet, basename="admin-service")
+router.register(r"admin/orders", AdminOrderViewSet, basename="admin-order")
+router.register(r"admin/reviews", AdminReviewViewSet, basename="admin-review")
+router.register(r"admin/payments", AdminPaymentViewSet, basename="admin-payment")
 
-# Define URL patterns - PUBLIC ENDPOINTS FIRST to avoid conflicts
 urlpatterns = [
-    # Publicly accessible service and category list/detail views (MUST COME BEFORE ROUTER URLS)
-    path("services/", ServiceListView.as_view(), name="service-list"),
-    path("services/<int:id>/", ServiceDetailView.as_view(), name="service-detail"),
-    path("categories/", CategoryListView.as_view(), name="category-list"),
-    path("categories/<int:id>/", CategoryDetailView.as_view(), name="category-detail"),
-    # Router URLs for admin endpoints
     path("", include(router.urls)),
-    path("user/", include(user_orders_router.urls)),  # User-specific endpoints
-    # Additional drf-extensions enhanced endpoints
-    path(
-        "ext/services/",
-        ServiceExtendedViewSet.as_view({"get": "list", "post": "create"}),
-        name="ext-service-list",
-    ),
-    path(
-        "ext/services/<int:pk>/",
-        ServiceExtendedViewSet.as_view(
-            {
-                "get": "retrieve",
-                "put": "update",
-                "patch": "partial_update",
-                "delete": "destroy",
-            },
-        ),
-        name="ext-service-detail",
-    ),
-    path(
-        "ext/categories/",
-        CategoryExtendedViewSet.as_view({"get": "list", "post": "create"}),
-        name="ext-category-list",
-    ),
-    path(
-        "ext/categories/<int:pk>/",
-        CategoryExtendedViewSet.as_view(
-            {
-                "get": "retrieve",
-                "put": "update",
-                "patch": "partial_update",
-                "delete": "destroy",
-            },
-        ),
-        name="ext-category-detail",
-    ),
-    # Admin-specific endpoints
-    path(
-        "admin/promote/",
-        AdminPromoteUserView.as_view(),
-        name="admin-promote-user",
-    ),
-    path(
-        "admin/orders/<int:pk>/status/",
-        AdminOrderStatusUpdateView.as_view(),
-        name="admin-order-status-update",
-    ),
-    # Authentication endpoints
-    path("auth/register/", RegisterView.as_view(), name="register"),
-    path("auth/login/", LoginView.as_view(), name="login"),
-    path("auth/logout/", LogoutView.as_view(), name="logout"),
-    path("auth/token/refresh/", TokenRefreshView.as_view(), name="token_refresh"),
-    # Password reset endpoints
-    path(
-        "auth/password-reset/",
-        PasswordResetRequestView.as_view(),
-        name="password_reset",
-    ),
-    path(
-        "auth/password-reset/confirm/",
-        PasswordResetConfirmView.as_view(),
-        name="password_reset_confirm",
-    ),
-    path(
-        "auth/password-reset/validate/",
-        PasswordResetValidateTokenView.as_view(),
-        name="password_reset_validate",
-    ),
-    # Service reviews endpoint
-    path(
-        "services/<int:service_id>/reviews/",
-        ServiceReviewsView.as_view(),
-        name="service-reviews",
-    ),
-    # User reviews endpoint (ADDED - fixes the missing endpoint)
-    path(
-        "reviews/user/",
-        UserReviewsView.as_view(),
-        name="user-reviews",
-    ),
-    # Review management endpoint
-    path(
-        "reviews/<int:pk>/",
-        ReviewDeleteView.as_view(),
-        name="review-detail",
-    ),
-    # Checkout endpoint
-    path("checkout/", CheckoutView.as_view(), name="checkout"),
-    # User profile endpoint
+    # Auth & Profile
+    path("auth/register/", RegisterView.as_view(), name="auth-register"),
+    path("auth/login/", LoginView.as_view(), name="auth-login"),
+    path("auth/logout/", LogoutView.as_view(), name="auth-logout"),
+    path("auth/token/refresh/", TokenRefreshView.as_view(), name="auth-token-refresh"),
+    path("auth/change-password/", ChangePasswordView.as_view(), name="auth-change-password"),
+    path("auth/password-reset/", PasswordResetRequestView.as_view(), name="password-reset"),
+    path("auth/password-reset/validate/", PasswordResetValidateView.as_view(), name="password-reset-validate"),
+    path("auth/password-reset/confirm/", PasswordResetConfirmView.as_view(), name="password-reset-confirm"),
     path("profile/", ProfileView.as_view(), name="profile"),
-    # Cart endpoints
+    # Reviews
+    path("services/<int:service_id>/reviews/", ServiceReviewListCreateView.as_view(), name="service-reviews"),
+    path("reviews/mine/", MyReviewsListView.as_view(), name="my-reviews"),
+    path("reviews/<int:pk>/", ReviewDetailView.as_view(), name="review-detail"),
+    # Cart & Checkout
     path("cart/", CartView.as_view(), name="cart"),
-    path("cart/add/", AddToCartView.as_view(), name="add-to-cart"),
-    path("cart/remove/", RemoveFromCartView.as_view(), name="remove-from-cart"),
-    path(
-        "cart/update-quantity/",
-        UpdateCartItemQuantityView.as_view(),
-        name="update-cart-quantity",
-    ),
-    # Search endpoints
-    path("search/advanced/", AdvancedSearchView.as_view(), name="advanced-search"),
-    path("search/analytics/", SearchAnalyticsView.as_view(), name="search-analytics"),
-    path("search/popular/", PopularSearchesView.as_view(), name="popular-searches"),
-    # Payment endpoints
+    path("cart/items/", CartItemsView.as_view(), name="cart-items"),
+    path("cart/items/<int:service_id>/", CartItemDetailView.as_view(), name="cart-item-detail"),
+    path("checkout/", CheckoutView.as_view(), name="checkout"),
+    # Payments
+    path("payments/mock-complete/<int:order_id>/", PaymentMockCompleteView.as_view(), name="payment-mock-complete"),
+    path("payments/callback/<str:outcome>/", PaymentCallbackView.as_view(), name="payment-callback"),
     path("payments/ipn/", PaymentIPNView.as_view(), name="payment-ipn"),
-    path(
-        "payments/analytics/", PaymentAnalyticsView.as_view(), name="payment-analytics"
-    ),
-    path(
-        "payments/refund/<str:payment_id>/",
-        PaymentRefundView.as_view(),
-        name="payment-refund",
-    ),
-    path(
-        "payments/dispute/<str:payment_id>/",
-        PaymentDisputeView.as_view(),
-        name="payment-dispute",
-    ),
-    # Analytics endpoints
-    path("analytics/email/", EmailAnalyticsView.as_view(), name="email-analytics"),
-    path(
-        "analytics/sentiment/",
-        SentimentAnalyticsView.as_view(),
-        name="sentiment-analytics",
-    ),
-    # Public configuration endpoint
-    path(
-        "config/public/",
-        public_config_view,
-        name="public-config",
-    ),
-    # Settings management endpoints
-    path(
-        "settings/",
-        include(
-            [
-                path("", get_settings, name="get-settings"),
-                path("", update_settings, name="update-settings"),
-                path("cache/clear/", clear_cache, name="clear-cache"),
-            ]
-        ),
-    ),
+    path("payments/<int:payment_id>/dispute/", PaymentDisputeView.as_view(), name="payment-dispute"),
+    # Admin extras & Config
+    path("admin/analytics/", AdminAnalyticsView.as_view(), name="admin-analytics"),
+    path("admin/settings/", AdminSettingsView.as_view(), name="admin-settings"),
+    path("admin/cache/clear/", AdminClearCacheView.as_view(), name="admin-clear-cache"),
+    path("config/", PublicConfigView.as_view(), name="public-config"),
 ]

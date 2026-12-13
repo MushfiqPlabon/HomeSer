@@ -5,8 +5,7 @@
       "src": "homeser/wsgi.py",
       "use": "@vercel/python",
       "config": {
-        "maxLambdaSize": "15mb",
-        "runtime": "python3.12"
+        "runtime": "python3.13"
       }
     }
   ],
@@ -22,7 +21,6 @@
   ],
   "env": {
     "DJANGO_SETTINGS_MODULE": "homeser.settings",
-    "PYTHONPATH": "$PYTHONPATH:.",
     "VERCEL": "1"
   }
 }

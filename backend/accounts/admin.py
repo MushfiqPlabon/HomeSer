@@ -1,33 +1,18 @@
-# accounts/admin.py
-# This file customizes how the User and UserProfile models are displayed and managed
-# within the Django administration interface. It allows administrators to easily
-# view, create, update, and delete user-related data.
-
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 
 from .models import User, UserProfile
 
 
-class UserProfileInline(admin.StackedInline):
-    model = UserProfile
-    can_delete = False
-
-
+@admin.register(User)
 class UserAdmin(BaseUserAdmin):
-    inlines = (UserProfileInline,)
-    list_display = (
-        "email",
-        "username",
-        "first_name",
-        "last_name",
-        "is_staff",
-        "is_active",
-    )
-    list_filter = ("is_staff", "is_active", "date_joined")
+    list_display = ("email", "username", "first_name", "last_name", "role", "is_active")
+    list_filter = ("role", "is_active", "is_staff")
     search_fields = ("email", "username", "first_name", "last_name")
-    ordering = ("email",)
+    fieldsets = (*BaseUserAdmin.fieldsets, ("Role", {"fields": ("role",)}))
 
 
-admin.site.register(User, UserAdmin)
-admin.site.register(UserProfile)
+@admin.register(UserProfile)
+class UserProfileAdmin(admin.ModelAdmin):
+    list_display = ("user", "phone", "updated_at")
+    search_fields = ("user__email", "phone")

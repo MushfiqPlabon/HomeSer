@@ -1,287 +1,182 @@
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from drf_spectacular.utils import extend_schema
-from rest_framework import permissions, serializers, status
+from django.contrib.auth.tokens import default_token_generator
+from django.utils.encoding import force_bytes, force_str
+from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
+from drf_spectacular.utils import OpenApiTypes, extend_schema
+from rest_framework import generics, permissions, status
 from rest_framework.response import Response
+from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
-from rest_framework_simplejwt.views import \
-    TokenRefreshView as SimpleJWTTokenRefreshView
+from rest_framework_simplejwt.views import TokenRefreshView as SimpleJWTTokenRefreshView
 
-from utils.response_utils import format_error_response
+from accounts.models import UserProfile
+from homeser.emails import send_templated_email
 
-from ..serializers import (UserLoginSerializer, UserRegistrationSerializer,
-                           UserSerializer)
-from ..services.user_service import UserService
-from ..throttling import LoginAttemptsThrottle, RegistrationThrottle
-from ..unified_base_views import UnifiedBaseGenericView
+from ..serializers import (
+    ChangePasswordSerializer,
+    LoginSerializer,
+    LogoutSerializer,
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer,
+    PasswordResetValidateSerializer,
+    RegisterSerializer,
+    UserProfileSerializer,
+    UserSerializer,
+)
+from ..throttling import LoginThrottle, RegisterThrottle
 
 User = get_user_model()
 
 
-class TokenRefreshView(SimpleJWTTokenRefreshView):
-    """
-    Custom token refresh view that extends SimpleJWT's TokenRefreshView.
-    This endpoint allows clients to refresh their access token using a refresh token.
-
-    Returns:
-    - access (str): New access token
-    - refresh (str, optional): New refresh token if rotation is enabled
-    """
-
-    def post(self, request, *args, **kwargs):
-        # Get refresh token from cookies if available
-        refresh_token = request.COOKIES.get("refresh_token")
-
-        # If refresh token is in cookies, add it to request data
-        if refresh_token and not request.data.get("refresh"):
-            request.data._mutable = True
-            request.data["refresh"] = refresh_token
-            request.data._mutable = False
-
-        # Call the parent post method to handle the token refresh
-        response = super().post(request, *args, **kwargs)
-
-        # If the response indicates success, return it as-is since SimpleJWT
-        # already formats it correctly with access and refresh tokens
-        if response.status_code == 200:
-            # Set the new access token as a cookie
-            new_access_token = response.data.get("access")
-            if new_access_token:
-                access_token_lifetime = int(
-                    settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds()
-                )
-
-                response.set_cookie(
-                    key="access_token",
-                    value=new_access_token,
-                    httponly=True,
-                    secure=settings.SIMPLE_JWT.get("AUTH_COOKIE_SECURE", False),
-                    samesite=settings.SIMPLE_JWT.get("AUTH_COOKIE_SAMESITE", "Lax"),
-                    max_age=access_token_lifetime,
-                    path=settings.SIMPLE_JWT.get("AUTH_COOKIE_PATH", "/"),
-                )
-
-            # If a new refresh token was issued, set it as a cookie
-            new_refresh_token = response.data.get("refresh")
-            if new_refresh_token:
-                refresh_token_lifetime = int(
-                    settings.SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"].total_seconds()
-                )
-
-                response.set_cookie(
-                    key="refresh_token",
-                    value=new_refresh_token,
-                    httponly=True,
-                    secure=settings.SIMPLE_JWT.get("AUTH_COOKIE_SECURE", False),
-                    samesite=settings.SIMPLE_JWT.get("AUTH_COOKIE_SAMESITE", "Lax"),
-                    max_age=refresh_token_lifetime,
-                    path=settings.SIMPLE_JWT.get("AUTH_COOKIE_PATH", "/"),
-                )
-
-            # Remove tokens from response data for security
-            if "access" in response.data:
-                del response.data["access"]
-            if "refresh" in response.data:
-                del response.data["refresh"]
-
-            response.data["message"] = "Token refreshed successfully"
-
-            return response
-
-        # If there was an error, format it using our standard error format
-        # Get the original error response from SimpleJWT
-        try:
-            original_error = response.data
-            if "detail" in original_error and "code" in original_error:
-                # Format using standard error response
-                return format_error_response(
-                    error_code=original_error.get("code", "TOKEN_ERROR"),
-                    message=original_error.get("detail", "Token refresh failed"),
-                    status_code=response.status_code,
-                )
-        except Exception:
-            # If there's an issue processing the original error, return a generic error
-            return format_error_response(
-                error_code="TOKEN_REFRESH_ERROR",
-                message="Token refresh failed",
-                status_code=response.status_code,
-            )
-
-        return response
-
-
-class LogoutSerializer(serializers.Serializer):
-    """Serializer for logout endpoint"""
-
-    refresh = serializers.CharField(
-        required=False, help_text="Refresh token to blacklist"
-    )
-
-
-@extend_schema(
-    request=LogoutSerializer,
-    responses={200: {"type": "object", "properties": {"detail": {"type": "string"}}}},
-    description="Logout user and invalidate tokens",
-)
-class LogoutView(UnifiedBaseGenericView):
-    """
-    API endpoint for user logout.
-    Clears authentication cookies from the client.
-    """
-
-    permission_classes = [permissions.IsAuthenticated]
-    serializer_class = LogoutSerializer
-
-    def post(self, request, *args, **kwargs):
-        """
-        Handle user logout by clearing authentication cookies.
-        """
-        response = Response(
-            {"message": "Logged out successfully"}, status=status.HTTP_200_OK
-        )
-
-        # Clear authentication cookies
-        response.delete_cookie("access_token")
-        response.delete_cookie("refresh_token")
-
-        return response
-
-
-class RegisterView(UnifiedBaseGenericView):
-    """API endpoint for user registration.
-
-    Features:
-    - Create a new user account with username, email, and password
-    - Automatically creates a user profile upon successful registration
-    - Returns JWT authentication tokens for immediate login
-
-    No authentication required - available to all users.
-    """
-
+class RegisterView(generics.CreateAPIView):
     queryset = User.objects.all()
-    serializer_class = UserRegistrationSerializer
+    serializer_class = RegisterSerializer
     permission_classes = [permissions.AllowAny]
-    throttle_classes = [RegistrationThrottle]
-
-    def post(self, request, *args, **kwargs):
-        """Handle user registration via POST request"""
-        return self.create(request, *args, **kwargs)
+    throttle_classes = [RegisterThrottle]
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        user = serializer.save()
 
-        try:
-            # Use UserService to create user
-            user = UserService.create_user(serializer.validated_data)
+        send_templated_email(
+            subject="Welcome to HomeSer",
+            template_name="emails/welcome.html",
+            context={"user": user, "login_url": f"{settings.FRONTEND_URL}/login"},
+            recipient_list=[user.email],
+        )
 
-            # Generate JWT (JSON Web Token) tokens for the newly registered user.
-            # 'refresh' token is used to obtain new 'access' tokens after they expire.
-            # 'access' token is used for authenticating subsequent API requests.
-            refresh = RefreshToken.for_user(user)
-
-            # Set tokens as httpOnly cookies
-            response_data = {
+        refresh = RefreshToken.for_user(user)
+        return Response(
+            {
                 "user": UserSerializer(user).data,
-                "message": "Registration successful",
-            }
-
-            response = Response(response_data, status=status.HTTP_201_CREATED)
-
-            # Set httpOnly cookies for better security
-            access_token_lifetime = int(
-                settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds()
-            )
-            refresh_token_lifetime = int(
-                settings.SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"].total_seconds()
-            )
-
-            response.set_cookie(
-                key="access_token",
-                value=str(refresh.access_token),
-                httponly=True,
-                secure=settings.SIMPLE_JWT.get("AUTH_COOKIE_SECURE", False),
-                samesite=settings.SIMPLE_JWT.get("AUTH_COOKIE_SAMESITE", "Lax"),
-                max_age=access_token_lifetime,
-                path=settings.SIMPLE_JWT.get("AUTH_COOKIE_PATH", "/"),
-            )
-
-            response.set_cookie(
-                key="refresh_token",
-                value=str(refresh),
-                httponly=True,
-                secure=settings.SIMPLE_JWT.get("AUTH_COOKIE_SECURE", False),
-                samesite=settings.SIMPLE_JWT.get("AUTH_COOKIE_SAMESITE", "Lax"),
-                max_age=refresh_token_lifetime,
-                path=settings.SIMPLE_JWT.get("AUTH_COOKIE_PATH", "/"),
-            )
-
-            return response
-        except Exception as e:
-            return self.handle_exception(e)
+                "access": str(refresh.access_token),
+                "refresh": str(refresh),
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
-class LoginView(UnifiedBaseGenericView):
-    """API endpoint for user login.
-
-    Features:
-    - Authenticate users using username/email and password
-    - Returns JWT access and refresh tokens for API authentication
-    - Supports login with either username or email
-
-    No authentication required - available to all users.
-    """
-
-    serializer_class = UserLoginSerializer
+class LoginView(APIView):
     permission_classes = [permissions.AllowAny]
-    throttle_classes = [LoginAttemptsThrottle]
+    throttle_classes = [LoginThrottle]
+    serializer_class = LoginSerializer
 
-    def post(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
+    @extend_schema(request=LoginSerializer, responses={200: UserSerializer})
+    def post(self, request):
+        serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.validated_data["user"]
-
-        # Generate JWT (JSON Web Token) tokens for the authenticated user.
-        # 'refresh' token is used to obtain new 'access' tokens after they expire.
-        # 'access' token is used for authenticating subsequent API requests.
         refresh = RefreshToken.for_user(user)
-
-        # Set tokens as httpOnly cookies
-        response_data = {
-            "message": "Login successful",
-            "user": UserSerializer(user).data,
-            "access": str(refresh.access_token),
-            "refresh": str(refresh),
-        }
-
-        response = Response(response_data)
-
-        # Set httpOnly cookies for better security
-        access_token_lifetime = int(
-            settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds()
-        )
-        refresh_token_lifetime = int(
-            settings.SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"].total_seconds()
+        return Response(
+            {
+                "user": UserSerializer(user).data,
+                "access": str(refresh.access_token),
+                "refresh": str(refresh),
+            }
         )
 
-        response.set_cookie(
-            key="access_token",
-            value=str(refresh.access_token),
-            httponly=True,
-            secure=settings.SIMPLE_JWT.get("AUTH_COOKIE_SECURE", False),
-            samesite=settings.SIMPLE_JWT.get("AUTH_COOKIE_SAMESITE", "Lax"),
-            max_age=access_token_lifetime,
-            path=settings.SIMPLE_JWT.get("AUTH_COOKIE_PATH", "/"),
+
+class TokenRefreshView(SimpleJWTTokenRefreshView):
+    permission_classes = [permissions.AllowAny]
+
+
+class LogoutView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = LogoutSerializer
+
+    @extend_schema(request=LogoutSerializer, responses={200: OpenApiTypes.OBJECT})
+    def post(self, request):
+        serializer = LogoutSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            token = RefreshToken(serializer.validated_data["refresh"])
+            token.blacklist()
+        except TokenError:
+            return Response({"detail": "Invalid refresh token."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"detail": "Logged out successfully."})
+
+
+class ProfileView(generics.RetrieveUpdateAPIView):
+    serializer_class = UserProfileSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_object(self):
+        profile, _ = UserProfile.objects.select_related("user").get_or_create(user=self.request.user)
+        return profile
+
+
+class ChangePasswordView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = ChangePasswordSerializer
+
+    @extend_schema(request=ChangePasswordSerializer, responses={200: OpenApiTypes.OBJECT})
+    def post(self, request):
+        serializer = ChangePasswordSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        request.user.set_password(serializer.validated_data["new_password"])
+        request.user.save(update_fields=["password"])
+        return Response({"detail": "Password updated successfully."})
+
+
+class PasswordResetRequestView(APIView):
+    permission_classes = [permissions.AllowAny]
+    serializer_class = PasswordResetRequestSerializer
+
+    @extend_schema(request=PasswordResetRequestSerializer, responses={200: OpenApiTypes.OBJECT})
+    def post(self, request):
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = serializer.validated_data["email"]
+
+        user = User.objects.filter(email__iexact=email, is_active=True).first()
+        if user:
+            token = default_token_generator.make_token(user)
+            uidb64 = urlsafe_base64_encode(force_bytes(user.pk))
+            reset_url = f"{settings.FRONTEND_URL}/reset-password/{uidb64}/{token}"
+            send_templated_email(
+                subject="Password Reset Request - HomeSer",
+                template_name="emails/password_reset.html",
+                context={"user": user, "reset_url": reset_url},
+                recipient_list=[user.email],
+            )
+
+        return Response(
+            {"detail": "If an account with that email exists, a password reset link has been sent."}
         )
 
-        response.set_cookie(
-            key="refresh_token",
-            value=str(refresh),
-            httponly=True,
-            secure=settings.SIMPLE_JWT.get("AUTH_COOKIE_SECURE", False),
-            samesite=settings.SIMPLE_JWT.get("AUTH_COOKIE_SAMESITE", "Lax"),
-            max_age=refresh_token_lifetime,
-            path=settings.SIMPLE_JWT.get("AUTH_COOKIE_PATH", "/"),
-        )
 
-        return response
+class PasswordResetValidateView(APIView):
+    permission_classes = [permissions.AllowAny]
+    serializer_class = PasswordResetValidateSerializer
+
+    @extend_schema(request=PasswordResetValidateSerializer, responses={200: OpenApiTypes.OBJECT})
+    def post(self, request):
+        serializer = PasswordResetValidateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            uid = force_str(urlsafe_base64_decode(serializer.validated_data["uidb64"]))
+            user = User.objects.get(pk=uid)
+        except (TypeError, ValueError, OverflowError, User.DoesNotExist):
+            return Response({"valid": False}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not default_token_generator.check_token(user, serializer.validated_data["token"]):
+            return Response({"valid": False}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response({"valid": True, "email": user.email})
+
+
+class PasswordResetConfirmView(APIView):
+    permission_classes = [permissions.AllowAny]
+    serializer_class = PasswordResetConfirmSerializer
+
+    @extend_schema(request=PasswordResetConfirmSerializer, responses={200: OpenApiTypes.OBJECT})
+    def post(self, request):
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.validated_data["user"]
+        user.set_password(serializer.validated_data["new_password"])
+        user.save(update_fields=["password"])
+        return Response({"detail": "Password has been reset successfully."})
