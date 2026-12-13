@@ -1,0 +1,68 @@
+# =============================
+# NODE.JS / NPM
+# =============================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.npm/
+.yarn/
+
+# =============================
+# VITE BUILD OUTPUT
+# =============================
+dist/
+.vite/
+*.timestamp-*
+
+# =============================
+# DEVELOPMENT FILES
+# =============================
+.env
+.env.vercel
+.env.local
+.env.*.local
+!.env.example
+
+# =============================
+# LOGS
+# =============================
+logs
+*.log
+
+# =============================
+# TESTING
+# =============================
+coverage/
+.nyc_output
+
+# =============================
+# DEPENDENCY DIRECTORIES
+# =============================
+jspm_packages/
+
+# =============================
+# TYPESCRIPT
+# =============================
+*.tsbuildinfo
+
+# =============================
+# VSCODE
+# =============================
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/*.code-snippets
+
+# =============================
+# VERCEL
+# =============================
+.vercel/
+
+# =============================
+# MISC
+# =============================
+.DS_Store
+Thumbs.db
