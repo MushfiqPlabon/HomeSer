@@ -3,14 +3,16 @@ import sys
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urlparse
 
 import dj_database_url
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Load backend/.env first, then monorepo root .env as fallback
+# Load backend/.env first, then monorepo root .env.backend / .env as fallback
 load_dotenv(BASE_DIR / ".env")
+load_dotenv(BASE_DIR.parent / ".env.backend")
 load_dotenv(BASE_DIR.parent / ".env")
 
 
@@ -102,11 +104,21 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "homeser.wsgi.app"
 
+def _parse_database_url(url: str) -> dj_database_url.DBConfig:
+    parsed = urlparse(url)
+    is_pooled = "-pooler" in (parsed.hostname or "") or parsed.port == 6543
+    is_serverless = bool(os.environ.get("VERCEL") or VERCEL_URL)
+    return dj_database_url.parse(
+        url,
+        conn_max_age=0 if (is_pooled or is_serverless) else 600,
+        conn_health_checks=not (is_pooled or is_serverless),
+        disable_server_side_cursors=is_pooled,
+    )
+
+
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
-if DATABASE_URL and not TESTING:
-    DATABASES = {"default": dj_database_url.parse(DATABASE_URL, conn_max_age=600)}
-elif DATABASE_URL and TESTING and env_bool("USE_TEST_DATABASE_URL", False):
-    DATABASES = {"default": dj_database_url.parse(DATABASE_URL, conn_max_age=60)}
+if DATABASE_URL and (not TESTING or env_bool("USE_TEST_DATABASE_URL", False)):
+    DATABASES = {"default": _parse_database_url(DATABASE_URL)}
 else:
     DATABASES = {
         "default": {
@@ -138,7 +150,7 @@ STORAGES = {
     "default": {
         "BACKEND": (
             "homeser.storage.CloudinaryMediaStorage"
-            if CLOUDINARY_URL
+            if CLOUDINARY_URL and not TESTING
             else "django.core.files.storage.FileSystemStorage"
         ),
     },
@@ -252,7 +264,7 @@ CSRF_TRUSTED_ORIGINS = env_list(
 SSLCOMMERZ_STORE_ID = os.environ.get("SSLCOMMERZ_STORE_ID", "testbox")
 SSLCOMMERZ_STORE_PASS = os.environ.get("SSLCOMMERZ_STORE_PASS", "qwerty")
 SSLCOMMERZ_IS_SANDBOX = env_bool("SSLCOMMERZ_IS_SANDBOX", True)
-SSLCOMMERZ_MOCK = env_bool("SSLCOMMERZ_MOCK", DEBUG or TESTING)
+SSLCOMMERZ_MOCK = True if TESTING else env_bool("SSLCOMMERZ_MOCK", DEBUG)
 
 DEFAULT_TAX_RATE = Decimal("0.05")
 

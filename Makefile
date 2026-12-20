@@ -19,7 +19,7 @@ seed:
 	docker compose exec -T backend python manage.py seed_demo
 
 test:
-	docker compose exec -T backend env USE_TEST_DATABASE_URL=1 pytest
+	docker compose exec -T backend env DATABASE_URL=postgresql://homeser:homeser@db:5432/homeser USE_TEST_DATABASE_URL=1 pytest
 	docker compose exec -T frontend bun run test:run
 
 lint:

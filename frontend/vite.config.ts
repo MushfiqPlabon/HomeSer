@@ -4,10 +4,20 @@ import { loadEnv } from "vite";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, ".", "");
-  const proxyTarget = env.VITE_PROXY_TARGET || "http://127.0.0.1:8000";
+  const env = loadEnv(mode, ".", "VITE_");
+  const monorepoEnv = mode === "test" ? {} : loadEnv("frontend", "..", "VITE_");
+  const merged = { ...monorepoEnv, ...env };
+  const proxyTarget = merged.VITE_PROXY_TARGET || "http://127.0.0.1:8000";
+
+  const define: Record<string, string> = {};
+  for (const [key, value] of Object.entries(monorepoEnv)) {
+    if (!(key in env)) {
+      define[`import.meta.env.${key}`] = JSON.stringify(value);
+    }
+  }
 
   return {
+    define,
     plugins: [react(), tailwindcss()],
     server: {
       host: true,

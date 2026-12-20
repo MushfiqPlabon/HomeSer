@@ -16,6 +16,8 @@ make up        # Build and start db, redis, mailpit, backend, frontend
 make seed      # Seed demo accounts, categories, services, sample order & reviews
 ```
 
+Optional root `.env.backend` and `.env.frontend` overrides layer automatically over `.env.docker` defaults in both Docker Compose and non-Docker runs.
+
 Services:
 - Frontend: http://localhost:3000
 - Backend API: http://localhost:8000/api/
