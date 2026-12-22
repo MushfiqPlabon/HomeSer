@@ -2,6 +2,26 @@
 
 Unified monorepo for the **HomeSer** household services marketplace (`backend/` + `frontend/`).
 
+## Live Demo
+
+- **Web App (Netlify):** https://home-ser.netlify.app
+- **API / Swagger UI (Vercel):** https://home-ser.vercel.app/api/schema/swagger-ui/
+- **API Health Check:** https://home-ser.vercel.app/health/
+
+### Demo Credentials
+
+Use these accounts on the live demo (or locally after `make seed`):
+
+| Role | Email | Password |
+| :--- | :--- | :--- |
+| **Admin** | `admin@example.com` | `AdminPass123!` |
+| **Service Provider** | `rahman@example.com` | `Rahman123!` |
+| **Service Provider** | `ahmed@example.com` | `Ahmed123!` |
+| **Customer** | `aktera@example.com` | `Aktera123!` |
+| **Customer** | `mahmud@example.com` | `Mahmud123!` |
+
+> Note: Demo accounts are shared across visitors on the live portfolio site. Please avoid changing their passwords or deleting seeded records.
+
 ## Architecture
 
 - **`backend/`**: Django 6.1 + Django REST Framework 3.18 + SimpleJWT + `drf-spectacular` (OpenAPI 3) + PostgreSQL 17 + Redis 7 (`uv`-managed).
@@ -24,11 +44,6 @@ Services:
 - Swagger UI: http://localhost:8000/api/schema/swagger-ui/
 - Health Check: http://localhost:8000/health/
 - Mailpit Inbox (password resets & order emails): http://localhost:8025
-
-### Demo Credentials (`make seed`)
-- **Admin:** `admin@example.com` / `AdminPass123!`
-- **Service Provider:** `rahman@example.com` / `Rahman123!`
-- **Customer:** `aktera@example.com` / `Aktera123!`
 
 ## Common Commands
 
