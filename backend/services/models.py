@@ -58,7 +58,7 @@ class Service(TimeStampedModel):
         validators=[MinValueValidator(Decimal("0.01"))],
         db_index=True,
     )
-    image = models.ImageField(upload_to="services/", blank=True, null=True)
+    image = models.ImageField(upload_to="services/", max_length=500, blank=True, null=True)
     is_active = models.BooleanField(default=True, db_index=True)
 
     class Meta:

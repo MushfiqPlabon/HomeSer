@@ -38,7 +38,7 @@ class UserProfile(TimeStampedModel):
     bio = models.TextField(max_length=500, blank=True)
     phone = models.CharField(max_length=20, blank=True)
     address = models.TextField(blank=True)
-    avatar = models.ImageField(upload_to="avatars/", blank=True, null=True)
+    avatar = models.ImageField(upload_to="avatars/", max_length=500, blank=True, null=True)
 
     def __str__(self) -> str:
         return f"{self.user.email} profile"

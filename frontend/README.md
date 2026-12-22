@@ -20,6 +20,8 @@ bun run test:run
 bun run build
 ```
 
-## Vercel Deployment
+## Netlify Deployment
 
-Set the Vercel project **Root Directory** to `frontend`. Set `VITE_API_BASE_URL` to your deployed backend `/api` URL. `vercel.json` routes all SPA paths to `/index.html` while preserving static assets.
+When deploying from the `HomeSer` monorepo, set **Base directory** to `frontend`; when deploying the standalone `homeser-frontend-react` subtree repo, leave Base directory empty. `netlify.toml` installs with `bun install --frozen-lockfile`, runs `bun run build`, publishes `dist`, configures security/cache headers, and rewrites all routes to `/index.html` for React Router.
+
+Set `VITE_API_BASE_URL` in Netlify environment variables to your deployed Vercel backend `/api` URL (e.g. `https://your-backend.vercel.app/api`).

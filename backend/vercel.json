@@ -1,26 +1,4 @@
 {
-  "version": 2,
-  "builds": [
-    {
-      "src": "homeser/wsgi.py",
-      "use": "@vercel/python",
-      "config": {
-        "runtime": "python3.13"
-      }
-    }
-  ],
-  "routes": [
-    {
-      "src": "/static/(.*)",
-      "dest": "/staticfiles/$1"
-    },
-    {
-      "src": "/(.*)",
-      "dest": "homeser/wsgi.py"
-    }
-  ],
-  "env": {
-    "DJANGO_SETTINGS_MODULE": "homeser.settings",
-    "VERCEL": "1"
-  }
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "django"
 }

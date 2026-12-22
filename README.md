@@ -41,6 +41,12 @@ make reset         # Wipe volumes, rebuild, migrate, and re-seed demo data
 make down          # Stop containers
 ```
 
+## Deployment
+
+- **Backend (Vercel):** Set **Root Directory** to `backend` (see [backend/README.md](backend/README.md)).
+- **Frontend (Netlify):** Set **Base directory** to `frontend` and `VITE_API_BASE_URL` to your Vercel backend `/api` URL (see [frontend/README.md](frontend/README.md)).
+- Both `backend/vercel.json` and `frontend/netlify.toml` also work directly if you deploy from the standalone subtree repos after `make push-subtrees`.
+
 ## Git Subtree Workflow (Syncing Original Repos)
 
 `backend/` and `frontend/` were imported with full commit history (`git subtree add` without `--squash`). Keep backend-only code inside `backend/` and frontend-only code inside `frontend/`.

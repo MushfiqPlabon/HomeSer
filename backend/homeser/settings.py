@@ -255,9 +255,14 @@ CORS_ALLOWED_ORIGINS = env_list(
 CORS_ALLOW_CREDENTIALS = False
 CORS_ALLOW_ALL_ORIGINS = False
 
+default_csrf_origins = [
+    *([f"https://{VERCEL_URL}"] if VERCEL_URL else []),
+    *([BACKEND_URL] if BACKEND_URL.startswith("https://") else []),
+    *CORS_ALLOWED_ORIGINS,
+]
 CSRF_TRUSTED_ORIGINS = env_list(
     "CSRF_TRUSTED_ORIGINS",
-    ([f"https://{VERCEL_URL}"] if VERCEL_URL else []) + CORS_ALLOWED_ORIGINS,
+    list(dict.fromkeys(default_csrf_origins)),
 )
 
 # Payment gateway
